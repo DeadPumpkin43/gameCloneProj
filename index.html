@@ -125,6 +125,12 @@ function legalSlide(state,axis,index){
   for(let k=0;k<n;k++){const tile=axis==="h"?state.board[index][k]:state.board[k][index];const m=mobility(tile,rank);if(m==="locked"||(m==="axis"&&tile.axis!==axis))return false}
   return true;
 }
+function ageMovedLine(board,axis,index){
+  for(let k=0;k<CONFIG.size;k++){
+    const tile=axis==="h"?board[index][k]:board[k][index];
+    if(tile&&tile.kind!=="goal"&&tile.life>0)tile.life--;
+  }
+}
 function isDead(state){for(let i=0;i<CONFIG.size;i++){if(legalSlide(state,"h",i)||legalSlide(state,"v",i))return false}return true}
 function applyShift(board,axis,index,offset){
   const b=deepCopy(board);const n=b.length;
@@ -182,7 +188,7 @@ function resolveMove(state,axis,index,offset,rng){
   const before=snapshot(state);const moved=applyShift(state.board,axis,index,offset);state.board=moved;state.moves++;
   let runs=findAllRuns(state.board);const normalRuns=runs.filter(r=>r.color!=="goal");const goalRuns=runs.filter(r=>r.color==="goal");
   if(!runs.length){
-    for(const row of state.board)for(const tile of row)if(tile&&tile.life>0)tile.life=Math.max(0,tile.life-1);
+    ageMovedLine(state.board,axis,index);
     state.undoStack.push(before);return {ok:true,changed:true,cleared:0,events:["shifted","aged"]};
   }
   const cells=new Set();
@@ -195,10 +201,7 @@ function resolveMove(state,axis,index,offset,rng){
     }
   }
   for(const key of cells){const [r,c]=key.split(",").map(Number);state.board[r][c]=null}
-  for(const row of state.board)for(const tile of row){
-    if(!tile||tile.kind==="goal")continue;
-    tile.life=Math.max(0,tile.life-1);
-  }
+  ageMovedLine(state.board,axis,index);
   for(const run of runs){
     if(run.length===4&&run.color!=="goal"){
       for(const row of state.board)for(const tile of row){
@@ -272,7 +275,7 @@ let save={highestRankIndex:0,unlockedSkins:["default"],selectedSkin:"default",se
 try{const raw=localStorage.getItem("wrapslide.save.v1");if(raw)save={...save,...JSON.parse(raw),settings:{...save.settings,...JSON.parse(raw).settings}}}catch(e){}
 let rng=rngFromSeed(new URLSearchParams(location.search).get("seed")||Date.now());
 let state=createRun(save.highestRankIndex||0,new URLSearchParams(location.search).get("seed")||Date.now());
-let drag=null,animating=false,pending=null,targeting=null,cursor={r:0,c:0},audioCtx=null;
+let drag=null,animating=false,pending=null,targeting=null,cursor={r:0,c:0},audioCtx=null,moveAnimation=null;
 function persist(){try{localStorage.setItem("wrapslide.save.v1",JSON.stringify(save))}catch(e){}}
 function selectedPalette(){return CONFIG.skins.find(s=>s.id===save.selectedSkin)||CONFIG.skins[0]}
 function beep(freq=.12){if(!save.settings.sound)return;try{audioCtx=audioCtx||new(window.AudioContext||window.webkitAudioContext);const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=freq*1000;o.connect(g);g.connect(audioCtx.destination);g.gain.setValueAtTime(.035,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+.08);o.start();o.stop(audioCtx.currentTime+.08)}catch(e){}}
@@ -288,31 +291,45 @@ function shapePath(c,x,y,size,i){
   else if(i%5===3){ctx.moveTo(x,y-size*.34);ctx.lineTo(x+size*.34,y);ctx.lineTo(x,y+size*.34);ctx.lineTo(x-size*.34,y);ctx.closePath()}
   else{ctx.moveTo(x,y-size*.34);for(let k=1;k<10;k++){const a=-Math.PI/2+k*Math.PI/5,r=k%2?size*.15:size*.34;ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r)}ctx.closePath()}
 }
+function drawTile(tile,x,y,s,pad,gap,skin,rank){
+  const color=tile.kind==="goal"?"#ffc857":skin.palette[tile.color%skin.palette.length];
+  ctx.save();
+  if(tile.life===0)ctx.globalAlpha=.48;
+  ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x-s/2+gap,y-s/2+gap,s-gap*2,s-gap*2,Math.max(8,s*.09));ctx.fill();
+  if(tile.kind==="split"){
+    ctx.fillStyle=skin.palette[tile.color2%skin.palette.length];
+    if(tile.splitAxis==="h")ctx.fillRect(x,y-s/2+gap,s/2-gap,s-2*gap);else ctx.fillRect(x-s/2+gap,y,s-2*gap,s/2-gap);
+    ctx.strokeStyle="#f7f9ff";ctx.lineWidth=2;ctx.beginPath();if(tile.splitAxis==="h"){ctx.moveTo(x,y-s/2+gap);ctx.lineTo(x,y+s/2-gap)}else{ctx.moveTo(x-s/2+gap,y);ctx.lineTo(x+s/2-gap,y)}ctx.stroke();
+  }
+  if(save.settings.shapes&&tile.kind!=="goal"){ctx.fillStyle="rgba(255,255,255,.85)";shapePath(ctx,x,y,s,tile.color);ctx.fill()}
+  ctx.fillStyle="#11151f";ctx.font=`800 ${Math.max(12,s*.23)}px system-ui`;ctx.textAlign="center";ctx.textBaseline="middle";
+  if(tile.kind==="goal"){ctx.fillStyle="#171925";ctx.font=`900 ${s*.38}px system-ui`;ctx.fillText("★",x,y)}
+  else if(tile.life===0){ctx.fillText("L",x,y)}
+  else {ctx.fillText(String(tile.life),x,y+pad)}
+  const mob=mobility(tile,rank);
+  if(mob==="axis"){ctx.strokeStyle="#fff";ctx.lineWidth=Math.max(2,s*.025);ctx.beginPath();if(tile.axis==="h"){ctx.moveTo(x-s*.28,y+s*.33);ctx.lineTo(x+s*.28,y+s*.33);ctx.moveTo(x-s*.28,y+s*.33);ctx.lineTo(x-s*.18,y+s*.27);ctx.moveTo(x+s*.28,y+s*.33);ctx.lineTo(x+s*.18,y+s*.27)}else{ctx.moveTo(x+s*.33,y-s*.28);ctx.lineTo(x+s*.33,y+s*.28)}ctx.stroke()}
+  ctx.restore();
+}
 function draw(){
   const skin=selectedPalette();document.documentElement.style.setProperty("--bg",skin.bg);
   const w=canvas.width,h=canvas.height,s=w/4,pad=Math.max(3,s*.025),gap=s*.055;
   ctx.clearRect(0,0,w,h);ctx.fillStyle=skin.bg;ctx.fillRect(0,0,w,h);
   for(let r=0;r<4;r++)for(let c=0;c<4;c++){
-    const tile=state.board[r]?.[c];const x=c*s+s/2,y=r*s+s/2;
     ctx.fillStyle="#252d42";ctx.beginPath();ctx.roundRect(c*s+gap,r*s+gap,s-gap*2,s-gap*2,Math.max(8,s*.09));ctx.fill();
-    if(!tile)continue;
-    const color=tile.kind==="goal"?"#ffc857":skin.palette[tile.color%skin.palette.length];
-    ctx.save();
-    if(tile.life===0)ctx.globalAlpha=.48;
-    ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(c*s+gap,r*s+gap,s-gap*2,s-gap*2,Math.max(8,s*.09));ctx.fill();
-    if(tile.kind==="split"){
-      ctx.fillStyle=skin.palette[tile.color2%skin.palette.length];
-      if(tile.splitAxis==="h")ctx.fillRect(c*s+s/2,r*s+gap,s/2-gap,r*s+s-gap-(r*s+gap));else ctx.fillRect(c*s+gap,r*s+s/2,s-gap*2,s/2-gap);
-      ctx.strokeStyle="#f7f9ff";ctx.lineWidth=2;ctx.beginPath();if(tile.splitAxis==="h"){ctx.moveTo(c*s+s/2,r*s+gap);ctx.lineTo(c*s+s/2,r*s+s-gap)}else{ctx.moveTo(c*s+gap,r*s+s/2);ctx.lineTo(c*s+s-gap,r*s+s/2)}ctx.stroke();
+  }
+  const board=moveAnimation?.board||state.board,rank=CONFIG.ranks[state.rankIndex];
+  for(let r=0;r<4;r++)for(let c=0;c<4;c++){
+    const tile=board[r]?.[c];if(!tile)continue;
+    const moving=moveAnimation&&((moveAnimation.axis==="h"&&r===moveAnimation.index)||(moveAnimation.axis==="v"&&c===moveAnimation.index));
+    let x=c*s+s/2,y=r*s+s/2;
+    if(moving){
+      const shift=moveAnimation.offset>2?moveAnimation.offset-4:moveAnimation.offset;
+      const distance=shift*s*moveAnimation.progress;
+      if(moveAnimation.axis==="h")x+=distance;
+      else y+=distance;
+      drawTile(tile,x+(moveAnimation.axis==="h"?(distance<0?w:-w):0),y+(moveAnimation.axis==="v"?(distance<0?h:-h):0),s,pad,gap,skin,rank);
     }
-    if(save.settings.shapes&&tile.kind!=="goal"){ctx.fillStyle="rgba(255,255,255,.85)";shapePath(ctx,x,y,s,tile.color);ctx.fill()}
-    ctx.fillStyle="#11151f";ctx.font=`800 ${Math.max(12,s*.23)}px system-ui`;ctx.textAlign="center";ctx.textBaseline="middle";
-    if(tile.kind==="goal"){ctx.fillStyle="#171925";ctx.font=`900 ${s*.38}px system-ui`;ctx.fillText("★",x,y)}
-    else if(tile.life===0){ctx.fillText("L",x,y)}
-    else {ctx.fillText(String(tile.life),x,y+pad)}
-    const rank=CONFIG.ranks[state.rankIndex],mob=mobility(tile,rank);
-    if(mob==="axis"){ctx.strokeStyle="#fff";ctx.lineWidth=Math.max(2,s*.025);ctx.beginPath();if(tile.axis==="h"){ctx.moveTo(x-s*.28,y+s*.33);ctx.lineTo(x+s*.28,y+s*.33);ctx.moveTo(x-s*.28,y+s*.33);ctx.lineTo(x-s*.18,y+s*.27);ctx.moveTo(x+s*.28,y+s*.33);ctx.lineTo(x+s*.18,y+s*.27)}else{ctx.moveTo(x+s*.33,y-s*.28);ctx.lineTo(x+s*.33,y+s*.28)}ctx.stroke()}
-    ctx.restore();
+    drawTile(tile,x,y,s,pad,gap,skin,rank);
   }
   if(cursor){ctx.strokeStyle="#fff";ctx.lineWidth=3;ctx.strokeRect(cursor.c*s+3,cursor.r*s+3,s-6,s-6)}
 }
@@ -328,13 +345,30 @@ function banner(text){const b=$("#banner");b.textContent=text;b.classList.remove
 function performSlide(axis,index,offset){
   if(animating){pending={axis,index,offset};return}
   animating=true;
+  const beforeBoard=deepCopy(state.board);
   const result=resolveMove(state,axis,index,offset,rng);
   if(!result.ok){if(result.reason==="blocked"){beep(.08);if(navigator.vibrate&&save.settings.haptics)navigator.vibrate(35)}animating=false;updateHUD();return}
   beep(result.cleared?".22":.14);
   if(result.cleared&&navigator.vibrate&&save.settings.haptics)navigator.vibrate(20);
   if(state.phase==="levelup")banner("Make goal tiles");
+  if(!save.settings.reducedMotion){
+    moveAnimation={board:beforeBoard,axis,index,offset,progress:0,startedAt:performance.now(),duration:230};
+  }
   updateHUD();
-  setTimeout(()=>{animating=false;checkDead();if(pending){const p=pending;pending=null;performSlide(p.axis,p.index,p.offset)}},save.settings.reducedMotion?20:130);
+  const finishMove=()=>{
+    moveAnimation=null;draw();animating=false;checkDead();
+    if(pending){const p=pending;pending=null;performSlide(p.axis,p.index,p.offset)}
+  };
+  if(moveAnimation){
+    const animate=now=>{
+      if(!moveAnimation)return;
+      const progress=Math.min(1,(now-moveAnimation.startedAt)/moveAnimation.duration);
+      moveAnimation.progress=1-Math.pow(1-progress,3);
+      draw();
+      if(progress<1)requestAnimationFrame(animate);else finishMove();
+    };
+    requestAnimationFrame(animate);
+  }else finishMove();
 }
 function checkDead(){
   if(!isDead(state)){ $("#deadPrompt").classList.remove("show");return}
@@ -389,9 +423,9 @@ window.addEventListener("keydown",e=>{
 });
 $("#undoBtn").onclick=undoMove;
 $("#menuBtn").onclick=()=>{$("#menuScreen").classList.add("show");drawRankList()};
-$("#startBtn").onclick=startRun;
-$("#retryBtn").onclick=startRun;
-$("#restartBtn").onclick=startRun;
+$("#startBtn").onclick=()=>startRun();
+$("#retryBtn").onclick=()=>startRun();
+$("#restartBtn").onclick=()=>startRun();
 $("#menuBtn").onclick=()=>{$("#menuScreen").classList.add("show");drawRankList()};
 $("#rankMenuBtn").onclick=()=>{$("#rankScreen").classList.remove("show");$("#menuScreen").classList.add("show");drawRankList()};
 $("#gameMenuBtn").onclick=()=>{$("#gameScreen").classList.remove("show");$("#menuScreen").classList.add("show");drawRankList()};
@@ -428,6 +462,8 @@ window.runWrapSlideTests=()=>{
   assert(JSON.stringify(applyShift(wrapBoard,"h",0,1)[0].map(t=>t.id))==="[4,1,2,3]","S1 wrap",tests);
   const z=createRun(0,fixed);const before=JSON.stringify(z);resolveMove(z,"h",0,0,rng);assert(JSON.stringify(z)===before,"S3 zero offset",tests);
   const ag=createRun(0,fixed);const rr=findRuns(ag.board);let slid=resolveMove(ag,"h",0,1,rng);assert(slid.ok&&ag.moves===1,"S4/aging move",tests);
+  const horizontalAge=createRun(0,fixed);horizontalAge.board=Array.from({length:4},(_,r)=>Array.from({length:4},(_,c)=>({id:r*4+c,kind:"solid",color:(r+c)%4,life:3,axis:"h"})));resolveMove(horizontalAge,"h",1,1,rngFromSeed(fixed));assert(horizontalAge.board[1].every(t=>t.life===2)&&horizontalAge.board.filter((_,r)=>r!==1).every(row=>row.every(t=>t.life===3)),"S4a only slid row ages",tests);
+  const verticalAge=createRun(0,fixed);verticalAge.board=Array.from({length:4},(_,r)=>Array.from({length:4},(_,c)=>({id:r*4+c,kind:"solid",color:(r+c)%4,life:3,axis:"v"})));resolveMove(verticalAge,"v",2,1,rngFromSeed(fixed));assert(verticalAge.board.every((row,r)=>row[2].life===2&&row.every((t,c)=>c===2||t.life===3)),"S4b only slid column ages",tests);
   const lock=createRun(0,fixed);lock.board[0][0].life=0;lock.board[0][1].life=3;  const lb=JSON.stringify({board:lock.board,moves:lock.moves,undo:lock.undoStack});const lr=resolveMove(lock,"h",0,1,rng);const la=JSON.stringify({board:lock.board,moves:lock.moves,undo:lock.undoStack});assert(!lr.ok&&la===lb,"S5 locked rejection",tests);
   const ax=createRun(3,fixed);ax.board[0][0]={id:99,kind:"solid",color:0,life:1,axis:"h"};assert(!legalSlide(ax,"v",0)&&legalSlide(ax,"h",0),"S6 axis lock",tests);
   const mate=createRun(0,fixed);mate.board=Array.from({length:4},()=>Array.from({length:4},()=>({...a,id:++nextId,life:3})));mate.board[0][3]={...a,id:++nextId,color:1};resolveMove(mate,"h",0,1,rng);assert(noRuns(mate.board),"M1/M4 clearing refill",tests);
