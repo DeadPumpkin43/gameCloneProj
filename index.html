@@ -321,17 +321,31 @@ function draw(){
   for(let r=0;r<4;r++)for(let c=0;c<4;c++){
     const tile=board[r]?.[c];if(!tile)continue;
     const moving=moveAnimation&&((moveAnimation.axis==="h"&&r===moveAnimation.index)||(moveAnimation.axis==="v"&&c===moveAnimation.index));
+    const dragging=drag?.axis&&((drag.axis==="h"&&r===drag.r)||(drag.axis==="v"&&c===drag.c));
     let x=c*s+s/2,y=r*s+s/2;
     if(moving){
       const shift=moveAnimation.offset>2?moveAnimation.offset-4:moveAnimation.offset;
-      const distance=shift*s*moveAnimation.progress;
-      if(moveAnimation.axis==="h")x+=distance;
-      else y+=distance;
-      drawTile(tile,x+(moveAnimation.axis==="h"?(distance<0?w:-w):0),y+(moveAnimation.axis==="v"?(distance<0?h:-h):0),s,pad,gap,skin,rank);
+      moveTile(tile,x,y,moveAnimation.axis,shift*s*moveAnimation.progress,w,h,s,pad,gap,skin,rank);
+    }else if(dragging){
+      moveTile(tile,x,y,drag.axis,drag.distance*(w/canvas.getBoundingClientRect().width),w,h,s,pad,gap,skin,rank);
+    }else{
+      drawTile(tile,x,y,s,pad,gap,skin,rank);
     }
-    drawTile(tile,x,y,s,pad,gap,skin,rank);
   }
   if(cursor){ctx.strokeStyle="#fff";ctx.lineWidth=3;ctx.strokeRect(cursor.c*s+3,cursor.r*s+3,s-6,s-6)}
+}
+function moveTile(tile,x,y,axis,distance,w,h,s,pad,gap,skin,rank){
+  if(axis==="h"){
+    x+=distance;
+    drawTile(tile,x,y,s,pad,gap,skin,rank);
+    if(x<s/2)drawTile(tile,x+w,y,s,pad,gap,skin,rank);
+    else if(x>w-s/2)drawTile(tile,x-w,y,s,pad,gap,skin,rank);
+  }else{
+    y+=distance;
+    drawTile(tile,x,y,s,pad,gap,skin,rank);
+    if(y<s/2)drawTile(tile,x,y+h,s,pad,gap,skin,rank);
+    else if(y>h-s/2)drawTile(tile,x,y-h,s,pad,gap,skin,rank);
+  }
 }
 function updateHUD(){
   const rank=CONFIG.ranks[state.rankIndex];$("#rankLabel").textContent=`${rank.name} · ${state.levelIndex+1}/${rank.levels}`;
@@ -342,7 +356,7 @@ function updateHUD(){
   draw();
 }
 function banner(text){const b=$("#banner");b.textContent=text;b.classList.remove("show");void b.offsetWidth;b.classList.add("show")}
-function performSlide(axis,index,offset){
+function performSlide(axis,index,offset,animate=true){
   if(animating){pending={axis,index,offset};return}
   animating=true;
   const beforeBoard=deepCopy(state.board);
@@ -351,8 +365,8 @@ function performSlide(axis,index,offset){
   beep(result.cleared?".22":.14);
   if(result.cleared&&navigator.vibrate&&save.settings.haptics)navigator.vibrate(20);
   if(state.phase==="levelup")banner("Make goal tiles");
-  if(!save.settings.reducedMotion){
-    moveAnimation={board:beforeBoard,axis,index,offset,progress:0,startedAt:performance.now(),duration:230};
+  if(animate&&!save.settings.reducedMotion){
+    moveAnimation={board:beforeBoard,axis,index,offset,progress:0,startedAt:performance.now(),duration:160};
   }
   updateHUD();
   const finishMove=()=>{
@@ -396,21 +410,27 @@ canvas.addEventListener("pointerdown",e=>{
   const c=Math.floor(x/rect.width*4),r=Math.floor(y/rect.height*4);
   cursor={r,c};
   if(targeting!==null){useAt(r,c);draw();return}
-  canvas.setPointerCapture(e.pointerId);drag={r,c,x:e.clientX,y:e.clientY,axis:null,offset:0};
+  canvas.setPointerCapture(e.pointerId);drag={r,c,x:e.clientX,y:e.clientY,axis:null,distance:0};
 });
-canvas.addEventListener("pointermove",e=>{
+function updateDrag(e){
   if(!drag)return;
   const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.axis&&Math.max(Math.abs(dx),Math.abs(dy))>12)drag.axis=Math.abs(dx)>Math.abs(dy)?"h":"v";
-  const rect=canvas.getBoundingClientRect();const step=rect.width/4;
-  drag.offset=drag.axis==="h"?Math.round(dx/step):Math.round(dy/step);
+  if(drag.axis){
+    const rect=canvas.getBoundingClientRect(),step=rect.width/4;
+    const distance=drag.axis==="h"?dx:dy;
+    drag.distance=Math.max(-3*step,Math.min(3*step,distance));
+  }
   draw();
-});
+}
+canvas.addEventListener("pointermove",updateDrag);
 canvas.addEventListener("pointerup",e=>{
-  if(!drag)return;const d=drag;drag=null;if(!d.axis)return;
-  let off=((d.offset%4)+4)%4;if(off===0)return performSlide(d.axis,d.axis==="h"?d.r:d.c,0);
-  performSlide(d.axis,d.axis==="h"?d.r:d.c,off);
+  if(!drag)return;updateDrag(e);const d=drag;drag=null;
+  if(!d.axis){draw();return}
+  const step=canvas.getBoundingClientRect().width/4,offset=Math.round(d.distance/step);
+  if(!offset){draw();return}
+  performSlide(d.axis,d.axis==="h"?d.r:d.c,((offset%4)+4)%4,false);
 });
-canvas.addEventListener("pointercancel",()=>{drag=null});
+canvas.addEventListener("pointercancel",()=>{drag=null;draw()});
 window.addEventListener("keydown",e=>{
   if(e.key==="z"||e.key==="Z"){e.prevent;undoMove();return}
   if(e.key==="Escape"){targeting=null;updateHUD();return}
